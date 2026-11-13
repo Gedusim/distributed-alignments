@@ -14,7 +14,7 @@ LOCATION_KEY = "org:group"
 N_TRAINING = 1000
 N_TEST = 50
 
-WARMUP_VALUES = [0, 5, 10, 12, 14, 16, 18, 20, 25, 30, 40, 50, 100, None]
+WARMUP_VALUES = [0, 5, 10, 12, 14, 16, 18, 20, 25, 30, 40, 50, 100, None] # Legacy code not in use anymore
 
 CSV_PATH = os.path.join(os.path.dirname(__file__), "evaluation_results.csv")
 

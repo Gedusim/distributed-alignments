@@ -41,23 +41,38 @@ class Participant:
         return self.local_events.get((case_id, log_index))
 
     def process_event(self, event: Event, log_index: int) -> Alignment:
+        """
+        Update local events with incoming event.
+        
+        When no entrypoints available: return self._align_unseen_entrypoint(event, log_index)
+
+        When entrypoints available:
+        From all participants in the network, get the lowest cost Alignment
+        """
         self.local_events[(event.case_id, log_index)] = event.activity
 
+        # 
         if not self.entrypoints:
             return self._align_unseen_entrypoint(event, log_index)
 
+        # From all participants in the network, get the lowest cost alignment. Type: AlignmentResult
         best_alignment_result = min(
             [
+                # For every participant in the network: compute_minimal_alignment_cost(log_index, event.case_id) -> AlignmentResult for the participant
                 participant.compute_minimal_alignment_cost(log_index, event.case_id).with_participant(participant)
                 for participant in self.network.participants.values()
             ]
         )
 
+        # Reconstruct the lowest cost alignment
         return best_alignment_result.participant.reconstruct_alignment(
             best_alignment_result.entrypoint, log_index, event.case_id
         )
 
     def _align_unseen_entrypoint(self, event: Event, log_index: int) -> Alignment:
+        """
+        Make self alignment cost to max value and continue similar to process_event, but add log_move at the end
+        """
         if log_index == 0:
             return Alignment([(None, event.activity)])
 
@@ -89,7 +104,7 @@ class Participant:
 
         if self.predecessor_iterator.is_blocked(entrypoint.participant_id):
             return LOG_COST * (log_index + 1)
-
+        # Recursive calculate_cost call
         return self.network.get_participant(entrypoint.participant_id, self.id).calculate_cost(
             entrypoint, log_index, case_id
         )
@@ -100,6 +115,14 @@ class Participant:
             log_index: int,
             case_id: str
     ) -> int:
+        """
+        Calculate (lowest) cost of the given entrypoint at the current log_index and case_id.
+
+        Use cached cost of predecessors, but if they aren't available, request the cost of predecessors.
+        (Request cost of predecessors contains a case with this call on the predecessor 
+         -> recursiv calculation of cost if not cached)
+        """
+        
         self.calculate_cost_calls += 1
         if entrypoint is None:
             return LOG_COST * (log_index + 1)
@@ -119,6 +142,10 @@ class Participant:
         return best.cost
 
     def compute_minimal_alignment_cost(self, log_index: int, case_id: str) -> AlignmentResult:
+        """
+        Calculate minimal alignment cost by checking all entrypoints (without pruning case) and if needed,
+        calculate predecessor cost recursive.
+        """
         if not self.entrypoints:
             return AlignmentResult.max()
 
@@ -158,6 +185,11 @@ class Participant:
             log_index: int,
             case_id: str
     ) -> Alignment:
+        """
+        Similar to calculate_cost:
+        Use best cost alignment and cached decision tree to reconstruct the alignemnt. 
+        If not cached, recalculate alignment.
+        """
         if entrypoint is None:
             return Alignment([(None, "?") for _ in range(log_index + 1)])
 
@@ -196,6 +228,7 @@ class Participant:
         if self.predecessor_iterator.is_blocked(entrypoint.participant_id):
             return Alignment([(None, "?") for _ in range(log_index + 1)])
 
+        # Recursive reconstruct_alignment call
         return self.network.get_participant(entrypoint.participant_id, self.id).reconstruct_alignment(
             entrypoint, log_index, case_id
         )
