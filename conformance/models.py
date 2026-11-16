@@ -2,6 +2,8 @@ import hashlib
 import sys
 from dataclasses import dataclass
 from typing import Dict, List, Tuple, Optional, TYPE_CHECKING
+from threading import Event as Threading_Event
+from threading import Lock, Thread
 
 from .constants import LOG_COST, MODEL_COST
 
@@ -109,3 +111,66 @@ class Alignment:
 
     def add_model_move(self, activity: str) -> 'Alignment':
         return Alignment(self._moves + [(activity, None)])
+
+
+class Event_Buffer():
+    def __init__(self, size:int = 5, max_wait_time:float = 0.01):
+        self.size = size
+        self.buffer = []
+        self.wait_time = max_wait_time
+
+        # Prevent multiple access to critical sections
+        self.lock = Lock()
+        # Use Event from threading library to allow wait with timeout for specific states
+        self.is_full = Threading_Event()
+        self.has_space = Threading_Event()
+        if self.size > 0:
+            self.has_space.set()
+        
+        self.i = 0
+
+    def buffer_event(self, event:Event, log_index: int) -> bool:
+        """
+        Buffer the event.
+
+        Returns True if buffer was empty.
+
+        Intended to be called by only one thread. 
+        Otherwise, a condition object is needed for the self.has_space.wait() call.
+        """
+        if not self.has_space.wait(1):
+            raise RuntimeError(f"Event processing has taken too long. Reached buffer timeout")
+        
+        with self.lock:
+            if self.i >= self.size:
+                raise RuntimeError(f"Tried to add event ({event}, {log_index}) to full buffer")
+        
+            self.buffer.append((event, log_index))
+            self.i += 1
+
+            if self.i >= self.size:
+                self.has_space.clear()
+                self.is_full.set()
+
+            return self.i <= 1
+
+    
+    def wait_for_events(self) -> list:
+        """
+        Wait until buffer full or timeout reached.
+
+        Returns the current buffer state.
+
+        Intended to be called by only one thread. 
+        Otherwise, a condition object is needed for the self.is_full.wait() call.
+        """
+        self.is_full.wait(self.wait_time)
+        
+        with self.lock:
+            event_buffer = self.buffer
+            self.buffer = []
+            self.i = 0
+            self.has_space.set()
+            self.is_full.clear()
+        
+        return event_buffer
