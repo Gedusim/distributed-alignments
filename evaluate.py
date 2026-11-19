@@ -100,6 +100,97 @@ def run_experiment(
     }
 
 
+def run_experiment_batching(
+    warmup, training_sequences, mapping,
+    training_sequences_c, mapping_c,
+    splitter, test_indices
+):
+    from conformance.batching_participant import Batching_Participant
+
+    t0 = time.time()
+
+    # Build a centralized baseline (no warmup) for each test
+    # to avoid cross-trace state leakage, build fresh on each experiment
+    central_exec = build_network(training_sequences_c, mapping_c, participant_cls=Batching_Participant)
+
+    dec_exec = build_network(training_sequences, mapping, participant_cls=Batching_Participant)
+    inst_net = instrument_network(dec_exec.network)
+    dec_exec.network = inst_net
+
+    warmup_label = str(warmup) if warmup is not None else "None"
+
+    total_step_loss = 0
+    total_events = 0
+    max_step_loss = 0
+    exact_count = 0
+    traces_processed = 0
+
+    for idx in test_indices:
+        trace = load_validation_trace(splitter, idx, c=False)
+        trace_c = load_validation_trace(splitter, idx, c=True)
+        if len(trace) < 2:
+            continue
+
+        central_alignments = [None] * len(trace)
+
+        traces_processed += 1
+        case_id = f"case_{idx}"
+        for ei in range(len(trace)):
+            trace[ei].case_id = case_id
+            trace_c[ei].case_id = case_id
+
+            dec_exec.record_event_batching(trace[ei])
+            central_alignments[ei] = central_exec.record_event(trace_c[ei])
+    
+        for ei in range(len(trace)):
+            dec_align = dec_exec.get_saved_batching_alignment(trace[ei])
+            central_align = central_alignments[ei]
+            #print(f"batching:{dec_align.cost} normal:{central_align.cost}")
+            loss = dec_align.cost - central_align.cost
+            total_step_loss += loss
+            total_events += 1
+
+            if loss > max_step_loss:
+                max_step_loss = loss
+            if loss == 0:
+                exact_count += 1
+
+            #print(f"loss:{loss}")
+        #print(case_id)
+
+    final_states = sum(
+        len(p.participant.alignment_cache) for p in inst_net.participants.values()
+    )
+    total_compute = sum(
+        p.compute_calls for p in inst_net.participants.values()
+    )
+    total_queried = sum(
+        p.participant._query_count for p in inst_net.participants.values()
+    )
+    # route/remote are already accumulated across all traces (no reset)
+    total_route = inst_net.route_calls
+    total_remote = inst_net.remote_calls
+
+    elapsed = time.time() - t0
+
+    return {
+        "warmup": warmup_label,
+        "traces": traces_processed,
+        "events": total_events,
+        "sum_step_loss": total_step_loss,
+        "avg_step_loss": total_step_loss / total_events if total_events else 0.0,
+        "max_step_loss": max_step_loss,
+        "exact_count": exact_count,
+        "exact_pct": 100.0 * exact_count / total_events if total_events else 0.0,
+        "total_route": total_route,
+        "total_remote": total_remote,
+        "final_states": final_states,
+        "total_compute": total_compute,
+        "total_queried": total_queried,
+        "elapsed_s": round(elapsed, 1),
+    }
+
+
 def main():
     splitter = EventLogSplitter(DATA_PATH, location_key=LOCATION_KEY)
     total_cases = len(splitter.case_ids)

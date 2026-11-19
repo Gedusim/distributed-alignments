@@ -134,6 +134,7 @@ class Participant:
         activity = self._get_activity_at(case_id, log_index)
         candidates = CostCandidateList(entrypoint, log_index, activity, self.pruning)
 
+        # Get best cost from predecessors by iterating through all entrypoints from self
         best = candidates.best(
             lambda ep, log_index: self.request_predecessor_cost(ep, log_index, case_id)
         )

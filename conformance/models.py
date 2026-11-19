@@ -115,6 +115,8 @@ class Alignment:
 
 class Event_Buffer():
     def __init__(self, size:int = 5, max_wait_time:float = 0.01):
+        if size <= 0:
+            raise ValueError("Buffer size must be at least 1")
         self.size = size
         self.buffer = []
         self.wait_time = max_wait_time
@@ -124,8 +126,7 @@ class Event_Buffer():
         # Use Event from threading library to allow wait with timeout for specific states
         self.is_full = Threading_Event()
         self.has_space = Threading_Event()
-        if self.size > 0:
-            self.has_space.set()
+        self.has_space.set()
         
         self.i = 0
 
@@ -138,8 +139,8 @@ class Event_Buffer():
         Intended to be called by only one thread. 
         Otherwise, a condition object is needed for the self.has_space.wait() call.
         """
-        if not self.has_space.wait(1):
-            raise RuntimeError(f"Event processing has taken too long. Reached buffer timeout")
+        if not self.has_space.wait(5):
+            raise RuntimeError("Event processing has taken too long. Reached buffer timeout")
         
         with self.lock:
             if self.i >= self.size:
@@ -154,8 +155,7 @@ class Event_Buffer():
 
             return self.i <= 1
 
-    
-    def wait_for_events(self) -> list:
+    def wait_for_events(self, waiting:bool) -> list:
         """
         Wait until buffer full or timeout reached.
 
@@ -164,7 +164,8 @@ class Event_Buffer():
         Intended to be called by only one thread. 
         Otherwise, a condition object is needed for the self.is_full.wait() call.
         """
-        self.is_full.wait(self.wait_time)
+        if waiting:
+            self.is_full.wait(self.wait_time)
         
         with self.lock:
             event_buffer = self.buffer
