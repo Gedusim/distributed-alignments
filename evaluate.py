@@ -106,12 +106,13 @@ def run_experiment_batching(
     splitter, test_indices
 ):
     from conformance.batching_participant import Batching_Participant
+    from conformance.participant import Participant
 
     t0 = time.time()
 
     # Build a centralized baseline (no warmup) for each test
     # to avoid cross-trace state leakage, build fresh on each experiment
-    central_exec = build_network(training_sequences_c, mapping_c, participant_cls=Batching_Participant)
+    central_exec = build_network(training_sequences_c, mapping_c, participant_cls=Participant)
 
     dec_exec = build_network(training_sequences, mapping, participant_cls=Batching_Participant)
     inst_net = instrument_network(dec_exec.network)
@@ -217,7 +218,7 @@ def main():
         label = str(warmup) if warmup is not None else "None"
         sys.stdout.write(f"  [warmup={label:>5s}] ... ")
         sys.stdout.flush()
-        r = run_experiment(
+        r = run_experiment_batching(
             warmup, training_sequences, mapping,
             training_sequences_c, mapping_c,
             splitter, test_indices
