@@ -173,6 +173,11 @@ def run_experiment_batching(
     total_remote = inst_net.remote_calls
 
     elapsed = time.time() - t0
+    
+    # Stop participant threads to avoid memory leak upon multiple run_experiment_batching calls
+    for participant in dec_exec.network.participants.values():
+        participant: Batching_Participant
+        participant.stop_participant()
 
     return {
         "warmup": warmup_label,

@@ -98,11 +98,13 @@ class Batching_Participant(Participant):
         if not self.batch_processed.wait(30): # TODO: For some reason, 5 or lower results into timeout in sepsis dataset. Analyze further. Maybe we spam the buffer with events so some kind of DDOS maybe?
             raise RuntimeError(f"Event processing has taken too long. Reached timeout from participant {self.id}")
 
+
     def stop_participant(self):
         self.stop.set()
         self.start.set()
         if not self.batch_processed.wait(5):
             raise RuntimeError(f"Event processing has taken too long. Reached timeout from participant {self.id}")
+
 
     # TODO: Restart Thread, reset event flags and clear history
     def restart_participant(self):
@@ -110,105 +112,108 @@ class Batching_Participant(Participant):
 
     # TODO: Implement batched version of process_event()
     def process_events_from_buffer(self,waiting:bool = True):
-        events_and_log_indexes:list[Tuple[Event, int]] = self.event_buffer.wait_for_events(waiting)
-        if len(events_and_log_indexes) <= 0:
+        events_and_log_indexes_batch:list[Tuple[Event, int]] = self.event_buffer.wait_for_events(waiting)
+        if len(events_and_log_indexes_batch) <= 0:
             return
 
-        self.process_events(events_and_log_indexes)
-        #for event, log_index in events_and_log_indexes:
+        self.process_events_in_batch(events_and_log_indexes_batch)
+        #for event, log_index in events_and_log_indexes_batch:
         #    alignment = super().process_event(event, log_index)
         #    self.processed_alignments[(event.case_id,log_index)] = alignment
 
 
     # TODO:
-    def process_events(self, events_and_log_indexes: List[Tuple[Event, int]]):
+    def process_events_in_batch(self, event_and_log_index_batch: List[Tuple[Event, int]]):
         if not self.entrypoints:
-            return self._align_unseen_entrypoint(self, events_and_log_indexes)
+            return self._align_unseen_entrypoint(self, event_and_log_index_batch)
 
-        best_alignment_results = self.get_best_alignment_results(events_and_log_indexes)
+        # Get best alignment results
+        best_alignment_result_batch = self.get_best_alignment_results_from_batch(event_and_log_index_batch)
 
-        for i in range(len(events_and_log_indexes)):
-            event, log_index = events_and_log_indexes[i]
-            best_alignment = best_alignment_results[i]
+        # Reconstruct alignments
+        for i in range(len(event_and_log_index_batch)):
+            event, log_index = event_and_log_index_batch[i]
+            best_alignment = best_alignment_result_batch[i]
             self.processed_alignments[(event.case_id, log_index)] = best_alignment.participant.reconstruct_alignment(
-                best_alignment_results[i].entrypoint, log_index, event.case_id)
+                best_alignment_result_batch[i].entrypoint, log_index, event.case_id)
 
     
     
-    def get_best_alignment_results(self, events_and_log_indexes: List[Tuple[Event, int]]) -> List[AlignmentResult]:
-        batch_size = len(events_and_log_indexes)
-        min_costs = [AlignmentResult().max()] * batch_size
-        # Extract event.case_id from the batch
-        log_indexes = []
-        case_ids = []
-        for event, log_index in events_and_log_indexes:
-            log_indexes.append(log_index)
-            case_ids.append(event.case_id)
-        
+    def get_best_alignment_results_from_batch(self, event_and_log_index_batch: List[Tuple[Event, int]]) -> List[AlignmentResult]:
+        batch_size = len(event_and_log_index_batch)
+        min_costs_from_batch = [AlignmentResult().max()] * batch_size
+        # Unzip batch into log_indexes and events and extract event.case_id from the batch
+        log_index_batch = []
+        case_id_batch = []
+        for event, log_index in event_and_log_index_batch:
+            log_index_batch.append(log_index)
+            case_id_batch.append(event.case_id)
+
+        # Calculate minimal alignment costs for the batch
         for participant in self.network.participants.values():
             participant: Batching_Participant
 
-            costs = participant.compute_minimal_alignment_cost(log_indexes, case_ids)
+            costs_from_batch = participant.compute_minimal_alignment_costs_from_batch(log_index_batch, case_id_batch)
             for i in range(batch_size):
-                costs[i] = costs[i].with_participant(participant)
+                costs_from_batch[i] = costs_from_batch[i].with_participant(participant)
             
             # Update min_costs
             for i in range(batch_size):
-                if costs[i] < min_costs[i]:
-                    min_costs[i] = costs[i]
+                if costs_from_batch[i] < min_costs_from_batch[i]:
+                    min_costs_from_batch[i] = costs_from_batch[i]
         
-        return min_costs
+        return min_costs_from_batch
     
     
     # TODO: Check if correct (and for correct types)
-    def compute_minimal_alignment_cost(self, log_indexes: List[int], case_ids: List[str]) -> List[AlignmentResult]:
-        batch_size = len(log_indexes)
+    def compute_minimal_alignment_costs_from_batch(self, log_index_batch: List[int], case_id_batch: List[str]) -> List[AlignmentResult]:
+        batch_size = len(log_index_batch)
         if not self.entrypoints:
             return [AlignmentResult.max()] * batch_size
 
-        best_costs = [sys.maxsize] * batch_size
-        best_entrypoints = [None] * batch_size
+        best_cost_batch = [sys.maxsize] * batch_size
+        best_entrypoint_batch = [None] * batch_size
         for entrypoint in self.entrypoints:
             # Calculate cost with recursion
-            costs = self.calculate_costs(entrypoint, log_indexes, case_ids)
+            costs_from_batch = self.calculate_cost_from_batch(entrypoint, log_index_batch, case_id_batch)
 
-            # Update best_cost and best_entrypoint
+            # Update best_cost_batch and best_entrypoint_batch
             for i in range(batch_size):
-                if costs[i] < best_costs[i]:
-                    best_costs[i] = costs[i]
-                    best_entrypoints[i] = entrypoint
+                if costs_from_batch[i] < best_cost_batch[i]:
+                    best_cost_batch[i] = costs_from_batch[i]
+                    best_entrypoint_batch[i] = entrypoint
 
         # Construct return package
-        alignment_results = []
+        alignment_result_batch = []
         for i in range(batch_size):
-            alignment_results.append(AlignmentResult(best_costs[i], best_entrypoints[i]))
+            alignment_result_batch.append(AlignmentResult(best_cost_batch[i], best_entrypoint_batch[i]))
 
-        return alignment_results
+        return alignment_result_batch
     
     # TODO
-    def calculate_costs(self, entrypoint, log_indexes: List[int], case_ids: List[str]) -> List[int]:
-        if len(log_indexes) != len(case_ids):
-            raise IndexError(f"Batch with log indexes {log_indexes} does not match case ids {case_ids}")
+    def calculate_cost_from_batch(self, entrypoint, log_index_batch: List[int], case_id_batch: List[str]) -> List[int]:
+        if len(log_index_batch) != len(case_id_batch):
+            raise IndexError(f"Batch with log indexes {log_index_batch} does not match case ids {case_id_batch}")
         
-        batch_size = len(log_indexes)
-        self.calculate_cost_calls += 1
-        costs = [sys.maxsize] * batch_size
+        batch_size = len(log_index_batch)
+        self.calculate_cost_calls += 1  # TODO: Use for evaluation and also add to super class
+        cost_batch = [sys.maxsize] * batch_size
         
         if entrypoint is None:
             for i in range(batch_size):
-                log_index = log_indexes[i]
-                case_id = case_ids[i]
-                costs[i] = (LOG_COST * (log_index + 1))
-            return costs
+                log_index = log_index_batch[i]
+                case_id = case_id_batch[i]
+                cost_batch[i] = (LOG_COST * (log_index + 1))
+            return cost_batch
 
         # TODO: Figure out how to use the cache for cost calculation. 
         #       Maybe add blocker so double calculation is avoided?
         cache_miss = [None] * batch_size
-        remaining_log_indexes = []
-        remaining_case_ids = []
+        remaining_log_index_batch = []
+        remaining_case_id_batch = []
         for i in range(batch_size):
-            log_index = log_indexes[i]
-            case_id = case_ids[i]
+            log_index = log_index_batch[i]
+            case_id = case_id_batch[i]
             key = IndexedEntrypoint(entrypoint, log_index, case_id)
 
             # Identify cached alignments
@@ -220,41 +225,43 @@ class Batching_Participant(Participant):
                 else:
                     cache_miss[i] = True
                     #self.alignment_cache[key] = (None, Threading_Event())
-                    remaining_log_indexes.append(log_index)
-                    remaining_case_ids.append(case_id)
+                    remaining_log_index_batch.append(log_index)
+                    remaining_case_id_batch.append(case_id)
 
         
         # TODO: Calculate costs not in cache
-        remaining_batch_size = len(remaining_log_indexes)
-        activities = []
+        remaining_batch_size = len(remaining_log_index_batch)
+        remaining_activity_batch = []
         for i in range(remaining_batch_size):
-            log_index = remaining_log_indexes[i]
-            case_id = remaining_case_ids[i]
-            activities.append(self._get_activity_at(case_id, log_index))
+            log_index = remaining_log_index_batch[i]
+            case_id = remaining_case_id_batch[i]
+            remaining_activity_batch.append(self._get_activity_at(case_id, log_index))
 
-        batch_candidates = BatchCostCandidateList(entrypoint, remaining_log_indexes, activities, self.pruning, remaining_case_ids)
-        best_list = batch_candidates.bests(lambda ep, reduced_log_indexes, reduced_case_ids: self.request_predecessor_costs(ep, reduced_log_indexes, reduced_case_ids))
+        batch_cost_candidates = BatchCostCandidateList(entrypoint, remaining_log_index_batch, remaining_activity_batch, self.pruning, remaining_case_id_batch)
+        best_candidates_from_batch = batch_cost_candidates.best_batch(
+            lambda ep, reduced_log_indexes, reduced_case_ids: self.request_predecessor_cost_from_batch(ep, reduced_log_indexes, reduced_case_ids)
+        )
 
         # TODO: Add calculated costs into cache and retrieve cached alignments
         
-        # Reverse best_list to perform pop() in reversed order
-        best_list.reverse()
+        # Reverse best_candidates_from_batch to perform pop() in reversed order
+        best_candidates_from_batch.reverse()
         
         for i in range(batch_size):
-            log_index = log_indexes[i]
-            case_id = case_ids[i]
+            log_index = log_index_batch[i]
+            case_id = case_id_batch[i]
             key = IndexedEntrypoint(entrypoint, log_index, case_id)
 
-            # Add to cache and indicate waiters to continue
+            # Add calculated cost to cache and indicate waiters to continue
             if cache_miss[i]:
-                best = best_list.pop() # Get calculated result
+                best_candidate = best_candidates_from_batch.pop() # Get calculated result
                 with self.lock:
                     #_, waiter = self.alignment_cache[key]
                     waiter = Threading_Event() # TODO: remove this line
                     waiter: Threading_Event
                     waiter.set()
-                    self.alignment_cache[key] = (best, waiter) 
-                costs[i] = best.cost
+                    self.alignment_cache[key] = (best_candidate, waiter) 
+                cost_batch[i] = best_candidate.cost
             
             # Wait for values in cache and extract them
             else:
@@ -268,49 +275,91 @@ class Batching_Participant(Participant):
 
                 # Extract cost from cache
                 with self.lock:
-                    best, _ = self.alignment_cache[key]
-                    best: DecisionPath
+                    best_candidate, _ = self.alignment_cache[key]
+                    best_candidate: DecisionPath
                 
-                costs[i] = best.cost
+                cost_batch[i] = best_candidate.cost
         
-        return costs
+        return cost_batch
 
 
-    def request_predecessor_costs(self, entrypoint: Entrypoint, log_indexes: List[int], case_ids: List[str]) -> List[int]:
-        if len(log_indexes) != len(case_ids):
-            raise IndexError(f"Batch with log indexes {log_indexes} does not match case ids {case_ids}")
+    def request_predecessor_cost_from_batch(self, entrypoint: Entrypoint, log_index_batch: List[int], case_id_batch: List[str]) -> List[int]:
+        if len(log_index_batch) != len(case_id_batch):
+            raise IndexError(f"Batch with log indexes {log_index_batch} does not match the case ids {case_id_batch}")
         
-        batch_size = len(log_indexes)
-        costs = [sys.maxsize] * batch_size
+        batch_size = len(log_index_batch)
+        cost_batch = [sys.maxsize] * batch_size
         
         if entrypoint is None:
             for i in range(batch_size):
-                costs[i] = LOG_COST * (log_indexes[i] + 1)
-            return costs
+                cost_batch[i] = LOG_COST * (log_index_batch[i] + 1)
+            return cost_batch
 
         if self.predecessor_iterator.is_blocked(entrypoint.participant_id):
             for i in range(batch_size):
-                costs[i] = LOG_COST * (log_indexes[i] + 1)
-            return costs
+                cost_batch[i] = LOG_COST * (log_index_batch[i] + 1)
+            return cost_batch
 
         entrypoint_owner: Batching_Participant = self.network.get_participant(entrypoint.participant_id, self.id)
-        costs = entrypoint_owner.calculate_costs(entrypoint, log_indexes, case_ids)
-        return costs
+        cost_batch = entrypoint_owner.calculate_cost_from_batch(entrypoint, log_index_batch, case_id_batch)
+        return cost_batch
 
 
-    # TODO
-    def _align_unseen_entrypoint(self, events_and_log_indexes: List[Tuple[Event, int]]):
-        print("\n-------\nProblem\n-------\n")
-        pass
+    def _align_unseen_entrypoint(self, event_and_log_index_batch: List[Tuple[Event, int]]):
+        batch_size = len(event_and_log_index_batch)
+        best_alignment_batch = [None] * batch_size
+        
+        # Construct batch with log_index != 0
+        remaining_alignment_batch = []
+        remaining_log_index_batch = []
+        remaining_case_id_batch = []
+        for i in range(batch_size):
+            event, log_index = event_and_log_index_batch[i]
+            if log_index == 0:
+                best_alignment_batch[i] = Alignment([(None, event.activity)])
+            else:
+                remaining_alignment_batch.append(AlignmentResult.max())
+                remaining_log_index_batch.append(log_index - 1)
+                remaining_case_id_batch.append(event.case_id)
+
+        # Calculate best_alignments with log_index != 0
+        for participant in self.network.participants.values():
+            participant:Batching_Participant
+            if participant is self:
+                continue
+            
+            minimal_remaining_alignment_batch = participant.compute_minimal_alignment_costs_from_batch(remaining_log_index_batch, remaining_case_id_batch)
+            minimal_remaining_alignment_batch.reverse()
+            for i in range(batch_size):
+                _, log_index = event_and_log_index_batch[i]
+                if log_index != 0:
+                    continue
+                
+                alignment = minimal_remaining_alignment_batch.pop()
+                if alignment < best_alignment_batch[i]:
+                    best_alignment_batch[i] = alignment
+
+        # Reconstruct valid alignments
+        alignment_batch = []
+        for i in range(batch_size):
+            event, log_index = event_and_log_index_batch[i]
+
+            if best_alignment_batch[i].is_valid():
+                alignment_batch.append(best_alignment_batch[i].participant.reconstruct_alignment(
+                    best_alignment_batch[i].entrypoint, log_index - 1, event.case_id
+                ))
+            else:
+                alignment.append(Alignment())
+            alignment_batch[i].add_log_move(event.activity)
+        
+        return alignment_batch
     
     
     def get_proccessed_alignment(self, event:Event, log_index:int) -> Alignment:
-        #print("Debug:\n ---------")
-        #print(event.case_id)
-        #print(self.processed_alignments)
-        #print("---------")
         return self.processed_alignments[(event.case_id,log_index)]
 
+
+    # TODO: Convert to batched version?
     def reconstruct_alignment(self, entrypoint, log_index, case_id):
         """Same as in super class, except for cache access"""
         if entrypoint is None:
@@ -318,7 +367,7 @@ class Batching_Participant(Participant):
         
         key = IndexedEntrypoint(entrypoint, log_index, case_id)
         if key not in self.alignment_cache:
-            self.calculate_costs(entrypoint, log_index, case_id)
+            self.calculate_cost_from_batch(entrypoint, log_index, case_id)
         
         decision, _ = self.alignment_cache[key]
         if decision.alignment is not None:

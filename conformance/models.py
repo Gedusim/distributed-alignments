@@ -139,7 +139,7 @@ class Event_Buffer():
         Intended to be called by only one thread. 
         Otherwise, a condition object is needed for the self.has_space.wait() call.
         """
-        if not self.has_space.wait(5):
+        if not self.has_space.wait(15):
             raise RuntimeError("Event processing has taken too long. Reached buffer timeout")
         
         with self.lock:
